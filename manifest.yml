@@ -1,0 +1,227 @@
+# Payout Desk: Forge app for Jira Service Management. It never moves money.
+modules:
+  jira:issuePanel:
+    - key: payout-desk-panel
+      resource: panel
+      resolver:
+        function: panel-resolver
+      render: native
+      title: Payout Desk
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+
+  webtrigger:
+    - key: payout-webhook
+      function: payout-webhook-fn
+      urlFormat: v2
+      response:
+        type: static
+        outputs:
+          - key: accepted
+            statusCode: 200
+            contentType: application/json
+            body: '{"status":"accepted"}'
+          - key: duplicate
+            statusCode: 200
+            contentType: application/json
+            body: '{"status":"duplicate"}'
+          - key: ignored
+            statusCode: 200
+            contentType: application/json
+            body: '{"status":"ignored"}'
+          - key: bad-request
+            statusCode: 400
+            contentType: application/json
+            body: '{"status":"bad-request"}'
+          - key: unauthorized
+            statusCode: 401
+            contentType: application/json
+            body: '{"status":"unauthorized"}'
+          - key: error
+            statusCode: 500
+            contentType: application/json
+            body: '{"status":"error"}'
+
+  rovo:agent:
+    - key: payout-resolver
+      name: Payout Resolver
+      description: Explains failed payouts, suggests the next safe step from runbooks and past cases, and drafts messages. Never moves money.
+      prompt: resource:agent-resource;prompt.txt
+      conversationStarters:
+        - What happened to this payout and what should I do?
+        - Draft a message to the beneficiary
+        - Show similar resolved cases
+      actions:
+        - get-payout-context
+        - find-similar-cases
+        - get-runbook
+        - draft-resolution
+        - request-approval
+      skills:
+        - payout-failure-triage
+
+  rovo:skill:
+    - key: payout-failure-triage
+      source:
+        dir: skills/payout-failure-triage
+      dependencies:
+        tools:
+          - get-payout-context
+          - find-similar-cases
+          - get-runbook
+          - draft-resolution
+
+  rovo:mcp:
+    - key: payout-desk-mcp
+      name: Payout Desk MCP
+      tools:
+        - get-payout-context
+        - find-similar-cases
+        - get-runbook
+
+  action:
+    - key: get-payout-context
+      name: Get payout context
+      function: get-payout-context-fn
+      actionVerb: GET
+      description: Read the failed payout record, approval state and recent audit trail linked to a Jira Service Management ticket.
+      inputs:
+        issueKey:
+          title: Ticket key
+          type: string
+          required: false
+          description: The Jira ticket key, for example PAY-12. Optional when the ticket is open.
+    - key: find-similar-cases
+      name: Find similar payout cases
+      function: find-similar-cases-fn
+      actionVerb: GET
+      description: Find resolved past payout failures most similar to the one on a ticket (same failure code, rail, amount band, beneficiary).
+      inputs:
+        issueKey:
+          title: Ticket key
+          type: string
+          required: false
+          description: The Jira ticket key, for example PAY-12. Optional when the ticket is open.
+    - key: get-runbook
+      name: Get payout runbook
+      function: get-runbook-fn
+      actionVerb: GET
+      description: Get the runbook (meaning and safe steps) for a payout failure code such as TIMEOUT, INVALID_ACCOUNT, NAME_MISMATCH, INSUFFICIENT_FLOAT, LIMIT_EXCEEDED, DUPLICATE, PROVIDER_UNAVAILABLE, REVERSED.
+      inputs:
+        failureCode:
+          title: Failure code
+          type: string
+          required: true
+          description: The Payout Desk failure code from the payout record.
+    - key: draft-resolution
+      name: Draft payout resolution
+      function: draft-resolution-fn
+      actionVerb: GET
+      description: Run triage on a failed payout ticket and return the suggested next safe action, risks, similar cases, a draft beneficiary message and an internal note. Drafts only, nothing is sent.
+      inputs:
+        issueKey:
+          title: Ticket key
+          type: string
+          required: false
+          description: The Jira ticket key, for example PAY-12. Optional when the ticket is open.
+    - key: request-approval
+      name: Request payout action approval
+      function: request-approval-fn
+      actionVerb: UPDATE
+      description: Mark the suggested action on a payout ticket as waiting for approval by a second person. Only use when the user explicitly asks. Does not approve or move money.
+      inputs:
+        issueKey:
+          title: Ticket key
+          type: string
+          required: false
+          description: The Jira ticket key, for example PAY-12. Optional when the ticket is open.
+        note:
+          title: Note
+          type: string
+          required: false
+          description: Optional note for the approver.
+
+  graph:connector:
+    - key: payout-desk-connector
+      name: Payout Desk payouts
+      capabilities:
+        replicatesPermissions: false
+        syncFidelity: append
+        supportsIncrementalSync: false
+      icons:
+        light: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+        dark: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      objectTypes:
+        - atlassian:document
+      datasource:
+        formConfiguration:
+          form:
+            - key: connectionDetails
+              type: header
+              title: Payout Desk
+              description: Failed payouts received by the Payout Desk webhook are added to Teamwork Graph and linked to their ticket.
+              properties:
+                - key: label
+                  label: Connection label
+                  type: string
+                  isRequired: true
+          validateConnection:
+            function: graph-validate-fn
+          instructions:
+            - 1. Enter any label, for example "Payouts".
+            - 2. New failed payouts will be linked to their ticket in Teamwork Graph.
+        onConnectionChange:
+          function: graph-connection-fn
+
+  function:
+    - key: panel-resolver
+      handler: index.panelResolver
+    - key: payout-webhook-fn
+      handler: index.payoutWebhook
+    - key: get-payout-context-fn
+      handler: index.getPayoutContextAction
+    - key: find-similar-cases-fn
+      handler: index.findSimilarCasesAction
+    - key: get-runbook-fn
+      handler: index.getRunbookAction
+    - key: draft-resolution-fn
+      handler: index.draftResolutionAction
+    - key: request-approval-fn
+      handler: index.requestApprovalAction
+    - key: graph-validate-fn
+      handler: index.validateConnection
+    - key: graph-connection-fn
+      handler: index.onConnectionChange
+
+resources:
+  - key: panel
+    path: src/frontend/index.jsx
+  - key: agent-resource
+    path: resources/agent
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - storage:app
+    - write:object:jira
+    - read:object:jira
+    - delete:object:jira
+
+app:
+  runtime:
+    name: nodejs24.x
+    memoryMB: 256
+    architecture: arm64
+  # app.rovo metadata (required for rovo:mcp / rovo:skill apps from 5 Jan 2027).
+  # Forge CLI 16.0.0 (@forge/manifest 13.9.1) still rejects this key, so it is
+  # commented out. Uncomment once `forge lint` accepts it:
+  # rovo:
+  #   tag: paydesk
+  #   description: Triage failed payouts in Jira Service Management with runbooks, past cases and approvals.
+  #   keywords:
+  #     - payouts
+  #     - triage
+  #     - runbooks
+  #     - approvals
+  # Replace with your own id: run `forge register` in this folder.
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
